@@ -4,6 +4,8 @@
 #include <esp_mac.h>
 #include <esp_now.h>
 #include <esp_crc.h>
+#include <esp_check.h>
+#include <esp_err.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <freertos/queue.h>
@@ -19,6 +21,35 @@ extern QueueHandle_t espnow_send_queue;
 extern QueueHandle_t espnow_recv_queue;
 extern QueueHandle_t display_queue;
 extern QueueHandle_t action_queue;
+
+static const char *TAG = "espnow_router";
+
+static esp_err_t build_announce_msg(send_packet_t *send_packet)
+{
+    ESP_RETURN_ON_FALSE(send_packet, ESP_ERR_INVALID_ARG, TAG, "%s: null argument", __func__);
+    
+    memset(send_packet, 0, sizeof(send_packet_t));
+    size_t out_size = 0;
+    
+    ESP_RETURN_ON_ERROR(board_announce((announce_msg_t *) (send_packet->msg), sizeof(send_packet->msg), &out_size), TAG, "%s: build announce failed", __func__);
+
+    memcpy(send_packet->dest_mac, BROADCAST_MAC, ESP_NOW_ETH_ALEN);
+    send_packet->len = out_size;
+
+    return ESP_OK;
+}
+
+static esp_err_t build_discover_msg(send_packet_t *send_packet)
+{
+    ESP_RETURN_ON_FALSE(send_packet, ESP_ERR_INVALID_ARG, TAG, "%s: null argument", __func__);
+    
+    memset(send_packet, 0, sizeof(send_packet_t));
+    *send_packet->msg = MSG_DISCOVER;
+    memcpy(send_packet->dest_mac, BROADCAST_MAC, ESP_NOW_ETH_ALEN);
+    send_packet->len = sizeof(discover_msg_t);
+
+    return ESP_OK;
+}
 
 /* WiFi should start before using ESPNOW */
 void wifi_init(void)
@@ -94,23 +125,27 @@ int espnow_data_parse(uint8_t *data, uint16_t data_len,
 void espnow_recv_cb(const esp_now_recv_info_t *recv_info, 
                           const uint8_t *data, int len)
 {
+    if(recv_info == NULL || data == NULL){
+        ESP_LOGE(TAG, "%s: null argument", __func__);
+        return;
+    }
     
-    // Allocate space for data + length info
-    recv_packet_t *recv_packet = malloc(sizeof(recv_packet_t) + len);
+    recv_packet_t recv_packet;
+    memset(&recv_packet, 0, sizeof(recv_packet_t));
 
-    if (recv_packet == NULL) {
-        ESP_LOGE("espnow_recv_cb", "Malloc receive data fail");
+    if(len < 0 || len < sizeof(espnow_data_t) || len > sizeof(recv_packet.packet)){
+        ESP_LOGE(TAG, "%s: bad len", __func__);
         return;
     }
 
-    recv_packet->len = len;
-    memcpy(recv_packet->recv_mac, recv_info->src_addr, ESP_NOW_ETH_ALEN);
-    memcpy(recv_packet->data, data, len);
-    // ESP_LOGI("expnow_rcv_cb", "Receive data from: "MACSTR"", MAC2STR(recv_packet->recv_mac));
-    // Send POINTER to receive queue for processing
-    if (xQueueSend(espnow_recv_queue, &recv_packet, portMAX_DELAY) != pdTRUE) {
+    memcpy(recv_packet.recv_mac, recv_info->src_addr, ESP_NOW_ETH_ALEN);
+    recv_packet.rssi = recv_info->rx_ctrl->rssi;
+    recv_packet.len = len;
+    memcpy(recv_packet.packet, data, len);
+
+    // Send recv_packet receive queue for processing
+    if (xQueueSend(espnow_recv_queue, &recv_packet, 0) != pdTRUE) {
         ESP_LOGW("espnow_recv_cb", "Send receive queue fail");
-        free(recv_packet);
     }
 }
 
@@ -133,87 +168,93 @@ void espnow_data_prepare(espnow_send_param_t *send_param)
 /* Router task to receive ESPNOW data and forward to your existing queues */
 void espnow_recv_task_router(void *pvParameter)
 {
-    recv_packet_t *recv_packet = NULL;
+    recv_packet_t recv_packet;
     
     while (1) {
-        // Receive POINTER from queue
+        // Receive recv_packet from queue
         if (xQueueReceive(espnow_recv_queue, &recv_packet, portMAX_DELAY) == pdTRUE) {
             uint8_t state;
             uint16_t seq;
             uint32_t magic;
             uint8_t from_router;
             
-            espnow_data_t *buf = (espnow_data_t *)recv_packet->data;
-            
-            // Use actual received length for CRC calculation
-            int ret = espnow_data_parse(recv_packet->data, recv_packet->len, &state, &seq, &magic, &from_router);
-            
-            if (ret == ESPNOW_DATA_BROADCAST) {
-                ESP_LOGI("espnow_recv_task_router", "Receive %dth broadcast data from: "MACSTR", len: %d, Router: %d", seq, MAC2STR(recv_packet->recv_mac), recv_packet->len, from_router);
-                               
-                /* If this is a Router and the broadcast message is from Device,
-                add Device to Router's peer list */
+            int ret = espnow_data_parse(recv_packet.packet, recv_packet.len, &state, &seq, &magic, &from_router);
+
+            if(ret == -1){
+                ESP_LOGE(TAG, "%s: Receive error data or CRC mismatch", __func__);
+            } else {
+                ESP_LOGI(TAG, "%s: Receive %dth message from: "MACSTR", len: %d, Router: %d", __func__, seq, MAC2STR(recv_packet.recv_mac), recv_packet.len, from_router);
+
+                /* Router only accept messages from devices*/
                 if(!from_router){
-                    /* If MAC address does not exist in peer list, add it to peer list. */
-                    if (esp_now_is_peer_exist(recv_packet->recv_mac) == false) {
-                        esp_now_peer_info_t *peer = malloc(sizeof(esp_now_peer_info_t));
-                        if (peer == NULL) {
-                            ESP_LOGE("espnow_recv_task_router", "Malloc peer information fail");
+                    
+                    int payload_len = recv_packet.len - sizeof(espnow_data_t);
+
+                    if(payload_len < 1){
+                        ESP_LOGE(TAG, "%s: bad payload len", __func__);
+                        continue;
+                    }
+
+                    uint8_t msg_type = *((espnow_data_t *)recv_packet.packet)->payload;
+
+                    switch(msg_type){
+                        case MSG_INVALID:
+                            ESP_LOGE(TAG, "%s: invalid message type", __func__);
+                            break;
+                        case MSG_ANNOUNCE:
+                        {
+                            
+                            if(payload_len < sizeof(announce_msg_t)){
+                                ESP_LOGE(TAG, "%s: invalid announce message", __func__);
+                                break;
+                            }
+                            announce_msg_t *ann = (announce_msg_t *)((espnow_data_t *)recv_packet.packet)->payload;
+                            uint8_t ep_count = ann->ep_count;
+                            if(payload_len < (sizeof(announce_msg_t) +  ep_count * sizeof(endpoint_desc_t))){
+                                ESP_LOGE(TAG, "%s: invalid announce message", __func__);
+                                break;
+                            }
+
+                            if(registry_update(recv_packet.recv_mac, (announce_msg_t *)((espnow_data_t *)recv_packet.packet)->payload, recv_packet.rssi) != ESP_OK){
+                                ESP_LOGE(TAG, "%s: registry update failed", __func__);
+                                break;
+                            } else {
+                                registry_log();
+                            }
+
+                            if (esp_now_is_peer_exist(recv_packet.recv_mac) == false) {
+                                esp_now_peer_info_t peer;
+                                memset(&peer, 0, sizeof(esp_now_peer_info_t));
+                                peer.channel = ESPNOW_CHANNEL;
+                                peer.ifidx = ESPNOW_WIFI_IF;
+                                peer.encrypt = true;
+                                memcpy(peer.lmk, CONFIG_ESPNOW_LMK, ESP_NOW_KEY_LEN);
+                                memcpy(peer.peer_addr, recv_packet.recv_mac, ESP_NOW_ETH_ALEN);
+                                if(esp_now_add_peer(&peer) != ESP_OK){
+                                    ESP_LOGE(TAG, "%s: add peer failed", __func__);
+                                    break;
+                                }
+                                ESP_LOGI(TAG, "%s: Added "MACSTR" to router peer list.", __func__, MAC2STR(recv_packet.recv_mac));
+                            }
                             break;
                         }
-                        memset(peer, 0, sizeof(esp_now_peer_info_t));
-                        peer->channel = ESPNOW_CHANNEL;
-                        peer->ifidx = ESPNOW_WIFI_IF;
-                        peer->encrypt = true;
-                        memcpy(peer->lmk, CONFIG_ESPNOW_LMK, ESP_NOW_KEY_LEN);
-                        memcpy(peer->peer_addr, recv_packet->recv_mac, ESP_NOW_ETH_ALEN);
-                        ESP_ERROR_CHECK( esp_now_add_peer(peer) );
-                        free(peer);
-                        ESP_LOGI("espnow_recv_task_router", "Added "MACSTR" to Router peer list.", MAC2STR(recv_packet->recv_mac));
-
-                        uint8_t msg_data[1];
-                        memset(msg_data, 0, 1);
-                        // Ensure null termination
-                        msg_data[0] = '\0';
-
-                        ESP_LOGI("espnow_recv_task_device", "Echo Back Empty Message.");
-
-                        if (xQueueSend(espnow_send_queue, msg_data, 100 / portTICK_PERIOD_MS) != pdTRUE) {
-                            ESP_LOGW("espnow_recv_task_device", "Send to espnow send queue fail");
+                        case MSG_CMD:
+                            ESP_LOGI(TAG, "%s: command message not supported", __func__);
+                            break;
+                        case MSG_REPORT:
+                            ESP_LOGI(TAG, "%s: report message not supported", __func__);
+                            break;
+                        case MSG_DISCOVER:
+                        {
+                            /* Device will never send an discover message to router*/
+                            break;
                         }
+                        default:
+                            ESP_LOGE(TAG, "%s: invalid message type", __func__);
+                            break;
                     }
-                }                
-            } else if (ret == ESPNOW_DATA_UNICAST) {
-                ESP_LOGI("espnow_recv_task_router", "Receive %dth unicast data from: "MACSTR", len: %d, Router: %d", seq, MAC2STR(recv_packet->recv_mac), recv_packet->len, from_router);
-
-                // Extract the actual message from payload
-                int payload_len = recv_packet->len - sizeof(espnow_data_t);
-                if (payload_len > 0 && payload_len < BUF_SIZE) {
-                    uint8_t msg_data[BUF_SIZE];
-                    memset(msg_data, 0, BUF_SIZE);
-                    memcpy(msg_data, buf->payload, payload_len);
-                    
-                    // Ensure null termination
-                    msg_data[payload_len] = '\0';
-                    
-                    ESP_LOGI("espnow_recv_task_router", "Message: %s", (char*)msg_data);
-                    
-                    // If Router receives unicast from Device simply forward to Meshtastic
-                    if(IS_ROUTER){
-                        if(!from_router){
-                            if (xQueueSend(mesh_send_queue, msg_data, 100 / portTICK_PERIOD_MS) != pdTRUE) {
-                                ESP_LOGW("espnow_recv_task_router", "Send to mesh send queue fail");
-                            }
-                        }
-                    } 
                 }
-            } else {
-                ESP_LOGI("espnow_recv_task_router", "Receive error data or CRC mismatch");
             }
-            
-            // Free the malloc'd packet
-            free(recv_packet);
-            recv_packet = NULL;
         }
     }
 }
@@ -221,112 +262,76 @@ void espnow_recv_task_router(void *pvParameter)
 /* Device task to receive ESPNOW data and forward to your existing queues */
 void espnow_recv_task_device(void *pvParameter)
 {
-    recv_packet_t *recv_packet = NULL;
+    recv_packet_t recv_packet;
     
     while (1) {
-        // Receive POINTER from queue
+        // Receive recv_packet from queue
         if (xQueueReceive(espnow_recv_queue, &recv_packet, portMAX_DELAY) == pdTRUE) {
             uint8_t state;
             uint16_t seq;
             uint32_t magic;
             uint8_t from_router;
             
-            espnow_data_t *buf = (espnow_data_t *)recv_packet->data;
-            
-            // Use actual received length for CRC calculation
-            int ret = espnow_data_parse(recv_packet->data, recv_packet->len, &state, &seq, &magic, &from_router);
-            
-            if (ret == ESPNOW_DATA_BROADCAST) {
-                ESP_LOGI("espnow_recv_task_device", "Receive %dth broadcast data from: "MACSTR", len: %d, Router: %d", seq, MAC2STR(recv_packet->recv_mac), recv_packet->len, from_router);
+            int ret = espnow_data_parse(recv_packet.packet, recv_packet.len, &state, &seq, &magic, &from_router);
+
+            if(ret == -1){
+                ESP_LOGE(TAG, "%s: Receive error data or CRC mismatch", __func__);
+            } else {
+                ESP_LOGI(TAG, "%s: Receive %dth message from: "MACSTR", len: %d, Router: %d", __func__, seq, MAC2STR(recv_packet.recv_mac), recv_packet.len, from_router);
                 
-                // Handle broadcast data - peer discovery, etc.
-                // You can add peer to list here if needed
-                
-                /* If this is a Device and the broadcast message is from Router
-                add Router to Device's peer list */
-                if(from_router){
-                    /* If MAC address does not exist in peer list, add it to peer list. 
-                    if (esp_now_is_peer_exist(recv_packet->recv_mac) == false) {
-                        esp_now_peer_info_t *peer = malloc(sizeof(esp_now_peer_info_t));
-                        if (peer == NULL) {
-                            ESP_LOGE("espnow_recv_task_device", "Malloc peer information fail");
+                /* Devices only accept messages from their router*/
+                if(from_router && memcmp(recv_packet.recv_mac, ROUTER_MAC, ESP_NOW_ETH_ALEN) ==0){
+                    
+                    int payload_len = recv_packet.len - sizeof(espnow_data_t);
+
+                    if(payload_len < 1){
+                        ESP_LOGE(TAG, "%s: bad len", __func__);
+                        continue;
+                    }
+
+                    uint8_t msg_type = *((espnow_data_t *)recv_packet.packet)->payload;
+
+                    switch(msg_type){
+                        case MSG_INVALID:
+                            ESP_LOGE(TAG, "%s: invalid message type", __func__);
+                            break;
+                        case MSG_ANNOUNCE:
+                            /* Router will never send an announce message to a device */
+                            break;
+                        case MSG_CMD:
+                            ESP_LOGI(TAG, "%s: command message not supported", __func__);
+                            break;
+                        case MSG_REPORT:
+                            ESP_LOGI(TAG, "%s: report message not supported", __func__);
+                            break;
+                        case MSG_DISCOVER:
+                        {
+                            // After receiving discover from router, broadcast announce message once
+                            send_packet_t send_packet;
+                            if(build_announce_msg(&send_packet) != ESP_OK){
+                                ESP_LOGW(TAG, "%s: Build announce message failed", __func__);
+                                break;
+                            }
+
+                            if (xQueueSend(espnow_send_queue, &send_packet, 100 / portTICK_PERIOD_MS) != pdTRUE) {
+                                ESP_LOGW(TAG, "%s: Send to espnow send queue fail", __func__);
+                                break;
+                            }
+                            char msg_data[BUF_SIZE];
+                            snprintf(msg_data, sizeof(msg_data), "DISCOVER_MSG Recv; ANNOUNCE_MSG queued");
+
+                            if (xQueueSend(display_queue, msg_data, 100 / portTICK_PERIOD_MS) != pdTRUE) {
+                                ESP_LOGW(TAG, "%s: Send to display queue fail", __func__);
+                            }
+
                             break;
                         }
-                        memset(peer, 0, sizeof(esp_now_peer_info_t));
-                        peer->channel = ESPNOW_CHANNEL;
-                        peer->ifidx = ESPNOW_WIFI_IF;
-                        peer->encrypt = true;
-                        memcpy(peer->lmk, CONFIG_ESPNOW_LMK, ESP_NOW_KEY_LEN);
-                        memcpy(peer->peer_addr, recv_packet->recv_mac, ESP_NOW_ETH_ALEN);
-                        ESP_ERROR_CHECK( esp_now_add_peer(peer) );
-                        free(peer);
-
-                        ESP_LOGI("espnow_recv_task_device", "Added "MACSTR" to Device peer list.", MAC2STR(recv_packet->recv_mac));
-                    }*/
-                    
-                    // Extract the actual message from payload; if has length display, else send empty boradcast
-                    int payload_len = recv_packet->len - sizeof(espnow_data_t);
-                    if (payload_len > 0 && payload_len < BUF_SIZE) {
-                        uint8_t msg_data[BUF_SIZE];
-                        memset(msg_data, 0, BUF_SIZE);
-                        memcpy(msg_data, buf->payload, payload_len);
-                        
-                        // Ensure null termination
-                        msg_data[payload_len] = '\0';
-                        
-                        ESP_LOGI("espnow_recv_task_device", "Message: %s", (char*)msg_data);
-
-                        // Forward to your existing queues
-                        if (xQueueSend(display_queue, msg_data, 100 / portTICK_PERIOD_MS) != pdTRUE) {
-                            ESP_LOGW("espnow_recv_task_device", "Send to display queue fail");
-                        }
-                    }
-                    else{
-                        uint8_t msg_data[1];
-                        memset(msg_data, 0, 1);
-                        // Ensure null termination
-                        msg_data[0] = '\0';
-
-                        ESP_LOGI("espnow_recv_task_device", "Echo Back Empty Message.");
-
-                        if (xQueueSend(espnow_send_queue, msg_data, 100 / portTICK_PERIOD_MS) != pdTRUE) {
-                            ESP_LOGW("espnow_recv_task_device", "Send to espnow send queue fail");
-                        }
+                        default:
+                            ESP_LOGE(TAG, "%s: invalid message type", __func__);
+                            break;
                     }
                 }
-                
-            } else if (ret == ESPNOW_DATA_UNICAST) {
-                ESP_LOGI("espnow_recv_task_device", "Receive %dth unicast data from: "MACSTR", len: %d, Router: %d", seq, MAC2STR(recv_packet->recv_mac), recv_packet->len, from_router);
-                
-                // Extract the actual message from payload
-                int payload_len = recv_packet->len - sizeof(espnow_data_t);
-                if (payload_len > 0 && payload_len < BUF_SIZE) {
-                    uint8_t msg_data[BUF_SIZE];
-                    memset(msg_data, 0, BUF_SIZE);
-                    memcpy(msg_data, buf->payload, payload_len);
-                    
-                    // Ensure null termination
-                    msg_data[payload_len] = '\0';
-                    
-                    ESP_LOGI("espnow_recv_task_device", "Message: %s", (char*)msg_data);
-                    
-                    if(from_router){
-                        // Forward to your existing queues
-                        if (xQueueSend(action_queue, msg_data, 100 / portTICK_PERIOD_MS) != pdTRUE) {
-                            ESP_LOGW("espnow_recv_task_device", "Send to action queue fail");
-                        }
-                        if (xQueueSend(display_queue, msg_data, 100 / portTICK_PERIOD_MS) != pdTRUE) {
-                            ESP_LOGW("espnow_recv_task_device", "Send to display queue fail");
-                        }
-                    }    
-                }
-            } else {
-                ESP_LOGI("espnow_recv_task_device", "Receive error data or CRC mismatch");
             }
-            
-            // Free the malloc'd packet
-            free(recv_packet);
-            recv_packet = NULL;
         }
     }
 }
@@ -335,90 +340,41 @@ void espnow_recv_task_device(void *pvParameter)
 void espnow_send_task_router(void *pvParameter)
 {
     espnow_send_param_t *send_param = (espnow_send_param_t *)pvParameter;
-    uint8_t user_msg[BUF_SIZE];
-    
-    // After turning on, broadcast empty data once
-    if (esp_now_send(send_param->dest_mac, send_param->buffer, send_param->len) != ESP_OK) {
-        ESP_LOGE("espnow_send_task_router", "Send error");
-        vTaskDelete(NULL);
+    // After turning on, add discover broadcast to send queue
+    send_packet_t send_packet;
+    if(build_discover_msg(&send_packet) != ESP_OK){
+        ESP_LOGW(TAG, "%s: Build discover message failed", __func__);
     }
-    /*
-    // After turning on, broadcast empty data for every 6 seconds for 1 minute
-    for(int i = 0; i < 10; i++){
-        if (esp_now_send(send_param->dest_mac, send_param->buffer, send_param->len) != ESP_OK) {
-            ESP_LOGE(TAG, "Send error");
-            vTaskDelete(NULL);
+    else{
+        if (xQueueSend(espnow_send_queue, &send_packet, 100 / portTICK_PERIOD_MS) != pdTRUE) {
+            ESP_LOGW(TAG, "%s: Send to espnow send queue fail", __func__);
         }
-        vTaskDelay(6000 / portTICK_PERIOD_MS);
     }
-    */
     
     while (1) {
         // Wait for messages from your existing espnow_send_queue
-        if (xQueueReceive(espnow_send_queue, &user_msg, portMAX_DELAY) == pdTRUE) {
+        if (xQueueReceive(espnow_send_queue, &send_packet, portMAX_DELAY) == pdTRUE) {
             
-            int msg_len = strlen((char*)user_msg);
-            if (msg_len > ESPNOW_MAX_PAYLOAD) {
-                msg_len = ESPNOW_MAX_PAYLOAD;
-            }
-            
-            // Prepare buffer with header + payload
-            int total_len = sizeof(espnow_data_t) + msg_len;
-            uint8_t *send_buf = malloc(total_len);
-            
-            if (send_buf == NULL) {
-                ESP_LOGE("espnow_send_task_router", "Malloc send buffer fail");
+            if(send_packet.len <= 0 || send_packet.len > sizeof(send_packet.msg)){
+                ESP_LOGE(TAG, "%s: bad len", __func__);
                 continue;
             }
             
-            // Copy user message to payload
-            memcpy(((espnow_data_t *)send_buf)->payload, user_msg, msg_len);
-            
             // Update send parameters
-            send_param->len = total_len;
-            send_param->buffer = send_buf;
+            send_param->len = sizeof(espnow_data_t) + send_packet.len;
+            memcpy(send_param->buffer + sizeof(espnow_data_t), send_packet.msg, send_packet.len);
             send_param->count++;
-            // If message is empty broadcast
-            if (msg_len == 0){
-                send_param->unicast = false;
-                memcpy(send_param->dest_mac, "\xFF\xFF\xFF\xFF\xFF\xFF", ESP_NOW_ETH_ALEN);
-                
-                // Prepare data with CRC
-                espnow_data_prepare(send_param);
-        
-                if (esp_now_send(send_param->dest_mac, send_param->buffer, send_param->len) != ESP_OK) {
-                    ESP_LOGE("espnow_send_task_router", "Send error");
-                } else {
-                    ESP_LOGI("espnow_send_task_router", "Sent broadcast to "MACSTR" message %d: %s", MAC2STR(send_param->dest_mac), send_param->count, (char*)user_msg);
-                }
-                vTaskDelay(send_param->delay / portTICK_PERIOD_MS);           
+            memcpy(send_param->dest_mac, send_packet.dest_mac, ESP_NOW_ETH_ALEN);
+            send_param->unicast = memcmp(send_packet.dest_mac, BROADCAST_MAC, ESP_NOW_ETH_ALEN) != 0;
+            espnow_data_prepare(send_param);
+
+            if (esp_now_send(send_param->dest_mac, send_param->buffer, send_param->len) != ESP_OK) {
+                ESP_LOGE(TAG, "%s: Send error", __func__);
             }
-            else{//Else send message as unicast to each Device in peer list
-                esp_now_peer_info_t peer;
-                esp_now_peer_num_t peer_num;
-
-                esp_now_get_peer_num(&peer_num);
-
-                send_param->unicast = true;
-
-                for(int i = 0; i < peer_num.total_num; i++){
-                    bool from_head = (i == 0);
-
-                    if (esp_now_fetch_peer(from_head, &peer) == ESP_OK){
-                        memcpy(send_param->dest_mac, peer.peer_addr, ESP_NOW_ETH_ALEN);
-                        
-                        // Prepare data with CRC
-                        espnow_data_prepare(send_param);
-                        if (esp_now_send(send_param->dest_mac, send_param->buffer, send_param->len) != ESP_OK) {
-                            ESP_LOGE("espnow_send_task_router", "Send error");
-                        } else {
-                            ESP_LOGI("espnow_send_task_router", "Sent unicast to "MACSTR" message %d: %s", MAC2STR(send_param->dest_mac), send_param->count, (char*)user_msg);
-                        }           
-                    }
-                    vTaskDelay(send_param->delay / portTICK_PERIOD_MS);
-                }
+            else{
+                 ESP_LOGI(TAG, "%s: Sent message to "MACSTR" message %d", __func__, MAC2STR(send_param->dest_mac), send_param->count);
             }
-            free(send_buf);
+            vTaskDelay(send_param->delay / portTICK_PERIOD_MS); 
         }
     }
 }
@@ -427,83 +383,42 @@ void espnow_send_task_router(void *pvParameter)
 void espnow_send_task_device(void *pvParameter)
 {
     espnow_send_param_t *send_param = (espnow_send_param_t *)pvParameter;
-    uint8_t user_msg[BUF_SIZE];
-    
-    // After turning on, broadcast announce message once
-    uint8_t ann_buf[sizeof(announce_msg_t) + ANNOUNCE_MAX_EPS * sizeof(endpoint_desc_t)] = {0};
-    announce_msg_t *ann = (announce_msg_t *)ann_buf;
-    size_t out_size = 0;
-    ESP_ERROR_CHECK(board_announce(ann, sizeof(ann_buf), &out_size));
-    send_param->buffer = ann_buf;
-    send_param->len = out_size;
-    if (esp_now_send(send_param->dest_mac, send_param->buffer, send_param->len) != ESP_OK) {
-        ESP_LOGE("espnow_send_task_device", "Send error");
-        vTaskDelete(NULL);
+
+    // After turning on, add announce broadcast to send queue
+    send_packet_t send_packet;
+    if(build_announce_msg(&send_packet) != ESP_OK){
+        ESP_LOGW(TAG, "%s: Build announce message failed", __func__);
     }
-    
+    else{
+        if (xQueueSend(espnow_send_queue, &send_packet, 100 / portTICK_PERIOD_MS) != pdTRUE) {
+            ESP_LOGW(TAG, "%s: Send to espnow send queue fail", __func__);
+        }
+    }
+
     while (1) {
         // Wait for messages from your existing espnow_send_queue
-        if (xQueueReceive(espnow_send_queue, &user_msg, portMAX_DELAY) == pdTRUE) {
+        if (xQueueReceive(espnow_send_queue, &send_packet, portMAX_DELAY) == pdTRUE) {
             
-            int msg_len = strlen((char*)user_msg);
-            if (msg_len > ESPNOW_MAX_PAYLOAD) {
-                msg_len = ESPNOW_MAX_PAYLOAD;
-            }
-            
-            // Prepare buffer with header + payload
-            int total_len = sizeof(espnow_data_t) + msg_len;
-            uint8_t *send_buf = malloc(total_len);
-            
-            if (send_buf == NULL) {
-                ESP_LOGE("espnow_send_task_device", "Malloc send buffer fail");
+            if(send_packet.len <= 0 || send_packet.len > sizeof(send_packet.msg)){
+                ESP_LOGE(TAG, "%s: bad len", __func__);
                 continue;
             }
             
-            // Copy user message to payload
-            memcpy(((espnow_data_t *)send_buf)->payload, user_msg, msg_len);
-            
             // Update send parameters
-            send_param->len = total_len;
-            send_param->buffer = send_buf;
+            send_param->len = sizeof(espnow_data_t) + send_packet.len;
+            memcpy(send_param->buffer + sizeof(espnow_data_t), send_packet.msg, send_packet.len);
             send_param->count++;
+            memcpy(send_param->dest_mac, send_packet.dest_mac, ESP_NOW_ETH_ALEN);
+            send_param->unicast = memcmp(send_packet.dest_mac, BROADCAST_MAC, ESP_NOW_ETH_ALEN) != 0;
+            espnow_data_prepare(send_param);
 
-            // If message is empty broadcast
-            if (msg_len == 0){
-                send_param->unicast = false;
-                memcpy(send_param->dest_mac, "\xFF\xFF\xFF\xFF\xFF\xFF", ESP_NOW_ETH_ALEN);
-                // Prepare data with CRC
-                espnow_data_prepare(send_param);
-        
-                if (esp_now_send(send_param->dest_mac, send_param->buffer, send_param->len) != ESP_OK) {
-                    ESP_LOGE("espnow_send_task_device", "Send error");
-                } else {
-                    ESP_LOGI("espnow_send_task_device", "Sent broadcast to "MACSTR" message %d: %s", MAC2STR(send_param->dest_mac), send_param->count, (char*)user_msg);
-                }
-                vTaskDelay(send_param->delay / portTICK_PERIOD_MS);           
+            if (esp_now_send(send_param->dest_mac, send_param->buffer, send_param->len) != ESP_OK) {
+                ESP_LOGE(TAG, "%s: Send error", __func__);
             }
             else{
-                esp_now_peer_info_t *peer = malloc(sizeof(esp_now_peer_info_t));
-                
-                if (esp_now_fetch_peer(true, peer) != ESP_OK) {
-                    ESP_LOGE("espnow_send_task_device", "Peer list contains no address");
-                }
-                else{
-                    send_param->unicast = true;
-                    memcpy(send_param->dest_mac, peer->peer_addr, ESP_NOW_ETH_ALEN);
-                }
-                
-                // Prepare data with CRC
-                espnow_data_prepare(send_param);
-
-                // Send
-                if (esp_now_send(send_param->dest_mac, send_param->buffer, send_param->len) != ESP_OK) {
-                    ESP_LOGE("espnow_send_task_device", "Send error");
-                } else {
-                    ESP_LOGI("espnow_send_task_device", "Sent unicast to "MACSTR" message %d: %s", MAC2STR(send_param->dest_mac), send_param->count, (char*)user_msg);
-                }
-                vTaskDelay(send_param->delay / portTICK_PERIOD_MS); 
+                 ESP_LOGI(TAG, "%s: Sent message to "MACSTR" message %d", __func__, MAC2STR(send_param->dest_mac), send_param->count);
             }
-            free(send_buf);  
+            vTaskDelay(send_param->delay / portTICK_PERIOD_MS); 
         }
     }
 }
@@ -511,11 +426,11 @@ void espnow_send_task_device(void *pvParameter)
 /* Deinitialize ESPNOW */
 void espnow_deinit(espnow_send_param_t *send_param)
 {
+    esp_now_deinit();
     free(send_param->buffer);
     free(send_param);
-    vSemaphoreDelete(espnow_send_queue);
-    vSemaphoreDelete(espnow_recv_queue);
-    esp_now_deinit();
+    vQueueDelete(espnow_send_queue);
+    vQueueDelete(espnow_recv_queue);
 }
 
 /* Initialize ESPNOW */
@@ -523,17 +438,16 @@ esp_err_t espnow_init(void)
 {
     espnow_send_param_t *send_param;
 
-    espnow_send_queue = xQueueCreate(10, BUF_SIZE);
+    espnow_send_queue = xQueueCreate(10, sizeof(send_packet_t));
     if (espnow_send_queue == NULL) {
         ESP_LOGE("espnow_init", "Create send queue fail");
         return ESP_FAIL;
     }
 
-    // Queue stores pointers to recv_packet_t structures
-    espnow_recv_queue = xQueueCreate(10, sizeof(void *));
+    espnow_recv_queue = xQueueCreate(10, sizeof(recv_packet_t));
     if (espnow_recv_queue == NULL) {
         ESP_LOGE("espnow_init", "Create receive queue fail");
-        vSemaphoreDelete(espnow_send_queue);
+        vQueueDelete(espnow_send_queue);
         return ESP_FAIL;
     }
 
@@ -546,52 +460,44 @@ esp_err_t espnow_init(void)
     ESP_ERROR_CHECK(esp_now_set_pmk((uint8_t *)CONFIG_ESPNOW_PMK));
 
     /* Add broadcast peer information to peer list. */
-    esp_now_peer_info_t *peer = malloc(sizeof(esp_now_peer_info_t));
-    if (peer == NULL) {
-        ESP_LOGE("espnow_init", "Malloc peer information fail");
-        vSemaphoreDelete(espnow_send_queue);
-        vSemaphoreDelete(espnow_recv_queue);
-        esp_now_deinit();
-        return ESP_FAIL;
-    }
-    memset(peer, 0, sizeof(esp_now_peer_info_t));
-    peer->channel = ESPNOW_CHANNEL;
-    peer->ifidx = ESPNOW_WIFI_IF;
-    peer->encrypt = false;
-    memcpy(peer->peer_addr, BROADCAST_MAC, ESP_NOW_ETH_ALEN);
-    ESP_ERROR_CHECK(esp_now_add_peer(peer));
+    esp_now_peer_info_t peer;
+    memset(&peer, 0, sizeof(esp_now_peer_info_t));
+    peer.channel = ESPNOW_CHANNEL;
+    peer.ifidx = ESPNOW_WIFI_IF;
+    peer.encrypt = false;
+    memcpy(peer.peer_addr, BROADCAST_MAC, ESP_NOW_ETH_ALEN);
+    ESP_ERROR_CHECK(esp_now_add_peer(&peer));
     
     // If Device, add Router to peer list
     if(!IS_ROUTER){
-        peer->encrypt = true;
-        memcpy(peer->lmk, CONFIG_ESPNOW_LMK, ESP_NOW_KEY_LEN);
-        memcpy(peer->peer_addr, ROUTER_MAC, ESP_NOW_ETH_ALEN);
-        ESP_ERROR_CHECK(esp_now_add_peer(peer));
+        peer.encrypt = true;
+        memcpy(peer.lmk, CONFIG_ESPNOW_LMK, ESP_NOW_KEY_LEN);
+        memcpy(peer.peer_addr, ROUTER_MAC, ESP_NOW_ETH_ALEN);
+        ESP_ERROR_CHECK(esp_now_add_peer(&peer));
     }
-    free(peer);
 
     /* Initialize sending parameters. */
     send_param = malloc(sizeof(espnow_send_param_t));
-    memset(send_param, 0, sizeof(espnow_send_param_t));
     if (send_param == NULL) {
         ESP_LOGE("espnow_init", "Malloc send parameter fail");
-        vSemaphoreDelete(espnow_send_queue);
-        vSemaphoreDelete(espnow_recv_queue);
+        vQueueDelete(espnow_send_queue);
+        vQueueDelete(espnow_recv_queue);
         esp_now_deinit();
         return ESP_FAIL;
     }
+    memset(send_param, 0, sizeof(espnow_send_param_t));
     send_param->unicast = false;
     send_param->state = 0;
     send_param->magic = esp_random();
     send_param->count = 0;
     send_param->delay = ESPNOW_SEND_DELAY;
     send_param->len = sizeof(espnow_data_t);  // Start with header only
-    send_param->buffer = malloc(ESPNOW_MAX_PAYLOAD);  // Max ESP-NOW packet size
+    send_param->buffer = malloc(ESP_NOW_MAX_DATA_LEN);  // Max ESP-NOW packet size
     if (send_param->buffer == NULL) {
         ESP_LOGE("espnow_init", "Malloc send buffer fail");
         free(send_param);
-        vSemaphoreDelete(espnow_send_queue);
-        vSemaphoreDelete(espnow_recv_queue);
+        vQueueDelete(espnow_send_queue);
+        vQueueDelete(espnow_recv_queue);
         esp_now_deinit();
         return ESP_FAIL;
     }

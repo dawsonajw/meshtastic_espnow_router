@@ -114,12 +114,13 @@ void app_main(void)
     display_queue = xQueueCreate(QUEUE_SIZE, BUF_SIZE);
 
     wifi_init();
-    espnow_init();
-    registry_init();
-    registry_log();
+    board_init();
+    
 
     // Create tasks
     if (IS_ROUTER){
+        ESP_ERROR_CHECK(registry_init());
+        registry_log();
         // Register router device with router
         uint8_t ann_buf[sizeof(announce_msg_t) + ANNOUNCE_MAX_EPS * sizeof(endpoint_desc_t)] = {0};
         announce_msg_t *ann = (announce_msg_t *)ann_buf;
@@ -135,6 +136,7 @@ void app_main(void)
         xTaskCreate(&mesh_recv_task, "mesh_recv", 4096, NULL, 1, NULL);
         xTaskCreate(&mesh_send_task, "mesh_send", 4096, NULL, 1, NULL);
     }
+    espnow_init();
     xTaskCreate(&action_task, "actions", 4096, NULL, 1, NULL);
     xTaskCreate(&display_task, "display", 4096, &i2c_ssd1306, 5, NULL);
 }

@@ -7,6 +7,7 @@
 #include <esp_crc.h>
 
 #include "espnow_config.h"
+#include "protocol.h"
 
 void wifi_init(void);
 void espnow_send_cb(const esp_now_send_info_t *tx_info, esp_now_send_status_t status);

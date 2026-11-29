@@ -68,7 +68,9 @@ typedef enum {
     MSG_INVALID = 0, 
     MSG_ANNOUNCE = 1, 
     MSG_CMD = 2, 
-    MSG_REPORT = 3
+    MSG_REPORT = 3,
+    MSG_DISCOVER = 4,
+    MSG_TYPE_COUNT,
 } msg_type_t; // Message Types
 
 typedef enum { 
@@ -149,7 +151,7 @@ typedef struct {
     uint8_t cmd;                /* cmd_type_t */
     uint8_t has_arg;            /* SET only: 0 = toggle, 1 = use value */
     int32_t value;
-} __attribute((packed)) cmd_msg_t;
+} __attribute__((packed)) cmd_msg_t;
 
 /* Device -> router. Answer to GET/SET, or unsolicited sensor change. */
 typedef struct {
@@ -157,8 +159,12 @@ typedef struct {
     uint8_t ep_id;
     uint8_t ok;                 /* 1 = ok, 0 = error */
     int32_t value;              /* actual value after the command */
-} __attribute((packed)) report_msg_t;
+} __attribute__((packed)) report_msg_t;
 
+/* Router -> Device. Ask for announce message.*/
+typedef struct {
+    uint8_t msg_type;           /* MSG_DISCOVER */
+} __attribute__((packed)) discover_msg_t;
 
 /* ------------------------------------------------------------------------
  * Wire size checks: if one fires, the wire format changed. Update the
@@ -171,5 +177,6 @@ _Static_assert(sizeof(cmd_msg_t)       == 8,  "cmd_msg_t wire size changed");
 _Static_assert(sizeof(report_msg_t)    == 7,  "report_msg_t wire size changed");
 _Static_assert(sizeof(announce_msg_t) + ANNOUNCE_MAX_EPS * sizeof(endpoint_desc_t) <= 239,
                "announce with ANNOUNCE_MAX_EPS endpoints exceeds ESP-NOW v1 payload");
+_Static_assert(sizeof(discover_msg_t) == 1, "discover_msg_t wire size changed");
 
 #endif /* PROTOCOL_H */

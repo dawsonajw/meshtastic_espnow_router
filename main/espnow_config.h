@@ -30,30 +30,37 @@ typedef struct {
     uint16_t seq_num;       // Sequence number
     uint16_t crc;           // CRC16 value
     uint32_t magic;         // Magic number for device identification
-    uint8_t from_router;      // Distinguish router messages from device message 
+    uint8_t from_router;    // Distinguish router messages from device message 
     uint8_t payload[0];     // Flexible array for actual data
 } __attribute__((packed)) espnow_data_t;
 
-// Maximum payload size (250 bytes for V1.0 | 1470 bytes for V2.0 - header overhead)
-#define ESPNOW_MAX_PAYLOAD ESP_NOW_MAX_IE_DATA_LEN - sizeof(espnow_data_t) 
+// Max payload per packet: 250-byte ESP-NOW v1 limit (works on v1 and v2) minus our header
+#define ESPNOW_MAX_PAYLOAD (ESP_NOW_MAX_DATA_LEN - sizeof(espnow_data_t))
 
 /* Parameters for sending ESPNOW data */
 typedef struct {
-    bool unicast;           // Send unicast or broadcast
-    uint8_t state;
-    uint32_t magic;
-    uint16_t count;
-    uint16_t delay;
-    int len;
-    uint8_t *buffer;
-    uint8_t dest_mac[ESP_NOW_ETH_ALEN];
+    bool unicast;                       // Send unicast or broadcast
+    uint8_t state;                      //Indicate that if has received broadcast ESPNOW data or not.
+    uint32_t magic;                     //Magic number which is used to determine which device to send unicast ESPNOW data.
+    uint16_t count;                     //Total count of unicast ESPNOW data to be sent.
+    uint16_t delay;                     //Delay between sending two ESPNOW data, unit: ms.
+    int len;                            //Length of ESPNOW data to be sent, unit: byte.
+    uint8_t *buffer;                    //Buffer pointing to ESPNOW data.
+    uint8_t dest_mac[ESP_NOW_ETH_ALEN]; //MAC address of destination device.
 } espnow_send_param_t;
 
-/* Structure to pass data and length through queue */
+/* Structures to pass data and length through queue */
 typedef struct {
-    int len;
     uint8_t recv_mac[ESP_NOW_ETH_ALEN];
-    uint8_t data[];
+    int8_t rssi;
+    int len;
+    uint8_t packet[ESP_NOW_MAX_DATA_LEN]; // espnow_data_t + one message type
 } recv_packet_t;
+
+typedef struct {
+    uint8_t dest_mac[ESP_NOW_ETH_ALEN];
+    int len;
+    uint8_t msg[ESPNOW_MAX_PAYLOAD];    // One message type 
+} send_packet_t;
 
 #endif

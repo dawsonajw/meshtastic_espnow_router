@@ -20,7 +20,7 @@ esp_err_t registry_init(void)
     }
 
     registry_mutex = xSemaphoreCreateMutex();
-    ESP_RETURN_ON_FALSE(registry_mutex, ESP_ERR_NO_MEM, __func__, "mutex create failed");
+    ESP_RETURN_ON_FALSE(registry_mutex, ESP_ERR_NO_MEM, TAG, "%s: mutex create failed", __func__);
     
     memset(device_registry, 0, sizeof(device_registry));   // allows registry_init to clear 
     return ESP_OK;
@@ -28,7 +28,9 @@ esp_err_t registry_init(void)
 
 esp_err_t registry_update(const uint8_t mac[ESP_NOW_ETH_ALEN], const announce_msg_t *ann_msg, int8_t rssi)
 {
-    ESP_RETURN_ON_FALSE(mac && ann_msg, ESP_ERR_INVALID_ARG, __func__, "null argument");
+    
+    ESP_RETURN_ON_FALSE(registry_mutex, ESP_ERR_INVALID_STATE, TAG, "%s: device registry not initialized", __func__);
+    ESP_RETURN_ON_FALSE(mac && ann_msg, ESP_ERR_INVALID_ARG, TAG, "%s: null argument", __func__);
 
     /* Verify ep_count is within accepted range */
     uint8_t ep_count = ann_msg->ep_count;
@@ -79,6 +81,7 @@ esp_err_t registry_update(const uint8_t mac[ESP_NOW_ETH_ALEN], const announce_ms
 
 esp_err_t registry_find_by_mac(const uint8_t mac[ESP_NOW_ETH_ALEN], device_entry_t *out)
 {
+    ESP_RETURN_ON_FALSE(registry_mutex, ESP_ERR_INVALID_STATE, __func__, "device registry not initialized");
     ESP_RETURN_ON_FALSE(mac && out, ESP_ERR_INVALID_ARG, __func__, "null argument");
     
     esp_err_t ret = ESP_ERR_NOT_FOUND;
@@ -100,16 +103,17 @@ esp_err_t registry_find_by_mac(const uint8_t mac[ESP_NOW_ETH_ALEN], device_entry
     
 esp_err_t registry_find_by_suffix(const char *hex, device_entry_t *out)
 {
-    ESP_RETURN_ON_FALSE(hex && out, ESP_ERR_INVALID_ARG, __func__, "null argument");
+    ESP_RETURN_ON_FALSE(registry_mutex, ESP_ERR_INVALID_STATE, TAG, "%s: device registry not initialized", __func__);
+    ESP_RETURN_ON_FALSE(hex && out, ESP_ERR_INVALID_ARG, TAG, "%s: null argument", __func__);
 
     /* Verify hex is the correct length and consists of hex digits*/
     size_t n = strlen(hex);
-    ESP_RETURN_ON_FALSE(n >= 4 && n <= 2 * ESP_NOW_ETH_ALEN, ESP_ERR_INVALID_ARG, __func__,
-                        "suffix must be 4-12 hex digits");
+    ESP_RETURN_ON_FALSE(n >= 4 && n <= 2 * ESP_NOW_ETH_ALEN, ESP_ERR_INVALID_ARG, TAG,
+                        "%s: suffix must be 4-12 hex digits", __func__);
 
     for (size_t k = 0; k < n; k++) {
         ESP_RETURN_ON_FALSE(isxdigit((unsigned char)hex[k]), ESP_ERR_INVALID_ARG,
-                            __func__, "not hex: %s", hex);
+                            TAG, "%s: not hex: %s", __func__, hex);
     }
     
     int matches = 0;
@@ -143,11 +147,12 @@ esp_err_t registry_find_by_suffix(const char *hex, device_entry_t *out)
 
 esp_err_t registry_next(int *cursor, device_entry_t *out)
 {
-    ESP_RETURN_ON_FALSE(cursor && out, ESP_ERR_INVALID_ARG, __func__, "null argument");
+    ESP_RETURN_ON_FALSE(registry_mutex, ESP_ERR_INVALID_STATE, TAG, "%s: device registry not initialized", __func__);
+    ESP_RETURN_ON_FALSE(cursor && out, ESP_ERR_INVALID_ARG, TAG, "%s: null argument", __func__);
 
     /* Verify cursor is a valid position */
-    ESP_RETURN_ON_FALSE(*cursor >= 0 && *cursor <= REGISTRY_MAX_DEVICES, ESP_ERR_INVALID_SIZE, __func__,
-                        "cursor must be between 0 and %d", REGISTRY_MAX_DEVICES);
+    ESP_RETURN_ON_FALSE(*cursor >= 0 && *cursor <= REGISTRY_MAX_DEVICES, ESP_ERR_INVALID_SIZE, TAG,
+                        "%s: cursor must be between 0 and %d", __func__, REGISTRY_MAX_DEVICES);
     
     esp_err_t ret = ESP_ERR_NOT_FOUND;
 
@@ -173,7 +178,7 @@ esp_err_t registry_log(void){
     int cursor = 0;
     int device_count = 0;
 
-    ESP_RETURN_ON_FALSE(registry_mutex, ESP_ERR_INVALID_STATE, __func__, "device registry not initialized");
+    ESP_RETURN_ON_FALSE(registry_mutex, ESP_ERR_INVALID_STATE, TAG, "%s: device registry not initialized", __func__);
 
     esp_err_t ret = ESP_OK;
     
