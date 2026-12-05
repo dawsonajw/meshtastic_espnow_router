@@ -26,6 +26,7 @@
 #include "tasks/espnow_router.h"
 #include "tasks/mesh_recv.h"
 #include "tasks/device_registry.h"
+#include "tasks/mesh_format.h"
 
 #include "board_endpoints.h"
 #include "espnow_config.h"
@@ -116,7 +117,6 @@ void app_main(void)
     wifi_init();
     board_init();
     
-
     // Create tasks
     if (IS_ROUTER){
         ESP_ERROR_CHECK(registry_init());

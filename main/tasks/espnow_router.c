@@ -6,12 +6,14 @@
 #include <esp_crc.h>
 #include <esp_check.h>
 #include <esp_err.h>
+#include <esp_random.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <freertos/queue.h>
-#include "esp_random.h"
+#include <inttypes.h>
 #include "tasks/espnow_router.h"
 #include "tasks/device_registry.h"
+#include "tasks/mesh_format.h"
 #include "board_endpoints.h"
 #include "espnow_config.h"
 #include "espnow_router_config.h"
@@ -36,6 +38,17 @@ static esp_err_t build_announce_msg(send_packet_t *send_packet)
     memcpy(send_packet->dest_mac, BROADCAST_MAC, ESP_NOW_ETH_ALEN);
     send_packet->len = out_size;
 
+    return ESP_OK;
+}
+
+static esp_err_t build_report_msg(report_msg_t report_msg, send_packet_t *send_packet){
+    ESP_RETURN_ON_FALSE(send_packet, ESP_ERR_INVALID_ARG, TAG, "%s: null argument", __func__);
+    
+    memset(send_packet, 0, sizeof(send_packet_t));
+    *(report_msg_t *) send_packet->msg =  report_msg;
+    memcpy(send_packet->dest_mac, ROUTER_MAC, ESP_NOW_ETH_ALEN);
+    send_packet->len = sizeof(report_msg);
+    
     return ESP_OK;
 }
 
@@ -236,17 +249,65 @@ void espnow_recv_task_router(void *pvParameter)
                                 }
                                 ESP_LOGI(TAG, "%s: Added "MACSTR" to router peer list.", __func__, MAC2STR(recv_packet.recv_mac));
                             }
+
+                            /* Temporary test command*/
+                            
+                            send_packet_t send_packet;
+                            memset(&send_packet, 0, sizeof(send_packet));
+                            cmd_msg_t cmd_msg;
+                            memset(&cmd_msg, 0, sizeof(cmd_msg));
+                            cmd_msg.msg_type = MSG_CMD;
+                            cmd_msg.cmd = CMD_SET;
+                            cmd_msg.ep_id = 0;
+                            cmd_msg.has_arg = 0;
+                            cmd_msg.value = 0;
+                            *(cmd_msg_t *)send_packet.msg = cmd_msg;
+                            memcpy(send_packet.dest_mac, recv_packet.recv_mac, ESP_NOW_ETH_ALEN);
+                            send_packet.len = sizeof(cmd_msg);
+                            if (xQueueSend(espnow_send_queue, &send_packet, 100 / portTICK_PERIOD_MS) != pdTRUE) {
+                                ESP_LOGW(TAG, "%s: Send to espnow send queue fail", __func__);
+                                break;
+                            }
+                            
                             break;
                         }
                         case MSG_CMD:
-                            ESP_LOGI(TAG, "%s: command message not supported", __func__);
+                        {
+                            /* Device will never send an command message to router*/
+                            ESP_LOGI(TAG, "%s: command message not supported on router", __func__);
                             break;
+                        }
                         case MSG_REPORT:
-                            ESP_LOGI(TAG, "%s: report message not supported", __func__);
+                        {
+                            if(payload_len < sizeof(report_msg_t)){
+                                ESP_LOGE(TAG, "%s: invalid report message", __func__);
+                                break;
+                            }
+                            const report_msg_t *report_msg = (report_msg_t *)((espnow_data_t *)recv_packet.packet)->payload;
+                            ESP_LOGI(TAG, "%s: From " MACSTR " report_msg: .ep_id %d .ok %d .value %" PRId32, __func__, MAC2STR(recv_packet.recv_mac), report_msg->ep_id, report_msg->ok, report_msg->value);
+
+                            endpoint_desc_t ep_desc;
+                            memset(&ep_desc, 0, sizeof(ep_desc));
+
+                            if(registry_get_ep_by_id(recv_packet.recv_mac, report_msg->ep_id, &ep_desc) != ESP_OK){
+                                ESP_LOGW(TAG, "%s: unable to find device endpoint", __func__);
+                            }
+
+                            char txt_msg[MESH_MSG_SIZE];
+                            if(mesh_format_mesh_txt_report(report_msg, &ep_desc, recv_packet.recv_mac, txt_msg, sizeof(txt_msg)) != ESP_OK){
+                                ESP_LOGW(TAG, "%s: unable to form report text message", __func__);
+                            }
+
+                            if (xQueueSend(mesh_send_queue, txt_msg, 100 / portTICK_PERIOD_MS) != pdTRUE) {
+                                ESP_LOGW(TAG, "%s: Send to espnow send queue fail", __func__);
+                            }
+
                             break;
+                        }
                         case MSG_DISCOVER:
                         {
                             /* Device will never send an discover message to router*/
+                            ESP_LOGI(TAG, "%s: discover message not supported on router", __func__);
                             break;
                         }
                         default:
@@ -299,8 +360,29 @@ void espnow_recv_task_device(void *pvParameter)
                             /* Router will never send an announce message to a device */
                             break;
                         case MSG_CMD:
-                            ESP_LOGI(TAG, "%s: command message not supported", __func__);
+                        {
+                            // After receiving command from router, reply with report
+                            if(payload_len < sizeof(cmd_msg_t)){
+                                ESP_LOGE(TAG, "%s: invalid command message", __func__);
+                                break;
+                            }
+                            send_packet_t send_packet;
+                            report_msg_t report_msg;
+                            const cmd_msg_t *cmd_msg = (cmd_msg_t *)((espnow_data_t *)recv_packet.packet)->payload;
+
+                            if(board_handle_cmd(cmd_msg, &report_msg) != ESP_OK){
+                                ESP_LOGW(TAG, "%s: Handle cmd message failed", __func__);
+                            }
+                            if(build_report_msg(report_msg, &send_packet) != ESP_OK){
+                                ESP_LOGW(TAG, "%s: Build report message failed", __func__);
+                                break;
+                            }
+                            if (xQueueSend(espnow_send_queue, &send_packet, 100 / portTICK_PERIOD_MS) != pdTRUE) {
+                                ESP_LOGW(TAG, "%s: Send to espnow send queue fail", __func__);
+                            }
+
                             break;
+                        }
                         case MSG_REPORT:
                             ESP_LOGI(TAG, "%s: report message not supported", __func__);
                             break;

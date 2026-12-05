@@ -13,6 +13,64 @@ static device_entry_t device_registry[REGISTRY_MAX_DEVICES];
 static SemaphoreHandle_t registry_mutex;
 static const char *TAG = "device_registry";
 
+/* Helper function to find device registry index corresponding to mac address*/
+static int find_mac_index(const uint8_t mac[ESP_NOW_ETH_ALEN]){
+    // Caller must hold registry_mutex
+    for (int i = 0; i < REGISTRY_MAX_DEVICES; i++){
+        if (device_registry[i].in_use && memcmp(device_registry[i].mac, mac, ESP_NOW_ETH_ALEN) == 0){
+            return i;
+        }
+    }
+    return -1;
+}
+
+/* Helper function to find device registry index corresponding to portion of the mac 4-12 digits
+ * Returns -1 on not found and -2 on multiples found
+ */
+static int find_suffix_index(const char hex[2 * ESP_NOW_ETH_ALEN + 1]){
+    /* Caller must hold registry_mutex */
+
+    /* Verify hex is the correct length and consists of hex digits*/
+    size_t n = strlen(hex);
+    if (!(n >= 4 && n <= 2 * ESP_NOW_ETH_ALEN)) return -3; 
+    for (size_t k = 0; k < n; k++) {
+        if (!isxdigit((unsigned char)hex[k])) return -3;
+    }
+    
+    int matches = 0;
+    int index = -1; // If no matches return -1
+
+    for (int i = 0; i < REGISTRY_MAX_DEVICES; i++){
+        if (!device_registry[i].in_use) {
+            continue;
+        }
+        const uint8_t *m = device_registry[i].mac;
+        char mac_hex[2 * ESP_NOW_ETH_ALEN + 1]; // 12 hex digits + '\0'
+        snprintf(mac_hex, sizeof mac_hex, "%02x%02x%02x%02x%02x%02x",
+                    m[0], m[1], m[2], m[3], m[4], m[5]);
+        if(strcasecmp(mac_hex + (2 * ESP_NOW_ETH_ALEN - n), hex) == 0){
+            if (matches == 0)
+            {
+                index = i;
+            }
+            matches++;
+        }
+    }
+    if (matches > 1) return -2; // If more than 1 match ambiguous: more digits needed return -2
+    return index;
+}
+
+static int find_ep_index(int device_index, uint8_t ep_id){
+
+    for(int i = 0; i < device_registry[device_index].ep_count; i++){
+        if(device_registry[device_index].eps[i].ep_id == ep_id){
+            return i;
+        }
+    }
+    
+    return -1;
+}
+
 esp_err_t registry_init(void)
 {
     if (registry_mutex != NULL) {
@@ -42,11 +100,10 @@ esp_err_t registry_update(const uint8_t mac[ESP_NOW_ETH_ALEN], const announce_ms
 
     // 1. Existing entry for this MAC? Otherwise 2. first free slot.
     device_entry_t *slot = NULL;
-    for (int i = 0; i < REGISTRY_MAX_DEVICES; i++){
-        if (device_registry[i].in_use && memcmp(device_registry[i].mac, mac, ESP_NOW_ETH_ALEN) == 0){
-            slot = &device_registry[i];
-            break;
-        }
+    int index = find_mac_index(mac);
+    if(index > 0){
+        slot = &device_registry[index];
+        ret = ESP_OK;
     }
 
     if (slot == NULL){
@@ -81,19 +138,18 @@ esp_err_t registry_update(const uint8_t mac[ESP_NOW_ETH_ALEN], const announce_ms
 
 esp_err_t registry_find_by_mac(const uint8_t mac[ESP_NOW_ETH_ALEN], device_entry_t *out)
 {
-    ESP_RETURN_ON_FALSE(registry_mutex, ESP_ERR_INVALID_STATE, __func__, "device registry not initialized");
-    ESP_RETURN_ON_FALSE(mac && out, ESP_ERR_INVALID_ARG, __func__, "null argument");
+    ESP_RETURN_ON_FALSE(registry_mutex, ESP_ERR_INVALID_STATE, TAG, "%s: device registry not initialized", __func__);
+    ESP_RETURN_ON_FALSE(mac && out, ESP_ERR_INVALID_ARG, TAG, "%s: null argument", __func__);
     
     esp_err_t ret = ESP_ERR_NOT_FOUND;
 
     xSemaphoreTake(registry_mutex, portMAX_DELAY);
 
-    for (int i = 0; i < REGISTRY_MAX_DEVICES; i++){
-        if (device_registry[i].in_use && memcmp(device_registry[i].mac, mac, ESP_NOW_ETH_ALEN) == 0){
-            *out = device_registry[i];
-            ret = ESP_OK;
-            break;
-        }
+    int index = find_mac_index(mac);
+
+    if(index > 0){
+        *out = device_registry[index];
+        ret = ESP_OK;
     }
     
     xSemaphoreGive(registry_mutex);
@@ -120,29 +176,18 @@ esp_err_t registry_find_by_suffix(const char *hex, device_entry_t *out)
 
     xSemaphoreTake(registry_mutex, portMAX_DELAY);
 
-    for (int i = 0; i < REGISTRY_MAX_DEVICES; i++){
-        if (!device_registry[i].in_use) {
-            continue;
-        }
-        const uint8_t *m = device_registry[i].mac;
-        char mac_hex[2 * ESP_NOW_ETH_ALEN + 1]; // 12 hex digits + '\0'
-        snprintf(mac_hex, sizeof mac_hex, "%02x%02x%02x%02x%02x%02x",
-                 m[0], m[1], m[2], m[3], m[4], m[5]);
-
-        if(strcasecmp(mac_hex + 2 * ESP_NOW_ETH_ALEN, hex) == 0){
-            if (matches == 0)
-            {
-                *out = device_registry[i];
-            }
-            matches++;
-        }
+    int index = find_suffix_index(hex);
+    if (index >= 0){
+        *out = device_registry[index];
     }
+    
     xSemaphoreGive(registry_mutex);
 
-    if (matches == 0) return ESP_ERR_NOT_FOUND;
-    if (matches > 1) return ESP_ERR_INVALID_STATE; // ambiguous: more digits needed
-    return ESP_OK;
+    if (index == -1) return ESP_ERR_NOT_FOUND;
+    if (index == -2) return ESP_ERR_INVALID_STATE; // ambiguous: more digits needed
+    if (index == -3) return ESP_ERR_INVALID_ARG;
 
+    return ESP_OK;
 }
 
 esp_err_t registry_next(int *cursor, device_entry_t *out)
@@ -195,5 +240,30 @@ esp_err_t registry_log(void){
     if (ret == ESP_ERR_NOT_FOUND){
         return ESP_OK;
     }
+    return ret;
+}
+
+esp_err_t registry_get_ep_by_id(const uint8_t mac[ESP_NOW_ETH_ALEN], uint8_t ep_id, endpoint_desc_t *out){
+    ESP_RETURN_ON_FALSE(registry_mutex, ESP_ERR_INVALID_STATE, TAG, "%s: device registry not initialized", __func__);
+    ESP_RETURN_ON_FALSE(mac && out, ESP_ERR_INVALID_ARG, TAG, "%s: null argument", __func__);
+
+    esp_err_t ret = ESP_ERR_NOT_FOUND;
+
+    xSemaphoreTake(registry_mutex, portMAX_DELAY);
+
+    int device_index = find_mac_index(mac);
+
+    if(device_index >= 0){
+        int ep_index = find_ep_index(device_index, ep_id);
+
+        if(ep_index >= 0){
+            *out = device_registry[device_index].eps[ep_index];
+
+            ret = ESP_OK;
+        }
+    }
+
+    xSemaphoreGive(registry_mutex);
+
     return ret;
 }
