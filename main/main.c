@@ -24,7 +24,7 @@
 #include "tasks/blink_led.h"
 #include "tasks/display.h"
 #include "tasks/espnow_router.h"
-#include "tasks/mesh_recv.h"
+#include "tasks/mesh_gateway.h"
 #include "tasks/device_registry.h"
 #include "tasks/mesh_format.h"
 

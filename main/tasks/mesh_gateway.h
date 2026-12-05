@@ -1,5 +1,5 @@
-#ifndef MESH_RECV_H
-#define MESH_RECV_H
+#ifndef MESH_GATEWAY_H
+#define MESH_GATEWAY_H
 
 void mesh_recv_task(void *pvParameters);
 void mesh_send_task(void *pvParameters);

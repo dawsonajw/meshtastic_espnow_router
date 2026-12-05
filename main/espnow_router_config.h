@@ -20,7 +20,7 @@
 // Configure Router vs Device
 #define BASIC_LED_BOARD 1
 #define BOARD_TYPE BASIC_LED_BOARD
-#define IS_ROUTER 0
+#define IS_ROUTER 1
 //#define ROUTER_MAC {0x28, 0x05, 0xa5, 0x09, 0x74, 0x08}; 
 #define ROUTER_MAC "\x28\x05\xa5\x09\x74\x08" // D1 MAC
 #define BROADCAST_MAC "\xFF\xFF\xFF\xFF\xFF\xFF"

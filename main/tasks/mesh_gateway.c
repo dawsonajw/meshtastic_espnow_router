@@ -9,7 +9,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <freertos/queue.h>
-#include  "tasks/mesh_recv.h"
+#include  "tasks/mesh_gateway.h"
 #include "espnow_router_config.h"
 
 extern QueueHandle_t mesh_send_queue;

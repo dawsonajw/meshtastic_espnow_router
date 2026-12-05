@@ -20,7 +20,6 @@ typedef struct {
     int32_t value;
 } parsed_cmd_t;
 
-
 esp_err_t mesh_format_espnow_cmd(const char *txt_msg, parsed_cmd_t *cmd);
 esp_err_t mesh_format_mesh_txt_report(const report_msg_t *report_msg, const endpoint_desc_t *ep_desc,
                                          const uint8_t *mac, char *txt_msg, size_t buf_size);
