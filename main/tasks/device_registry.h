@@ -24,6 +24,7 @@ esp_err_t registry_find_by_mac(const uint8_t mac[ESP_NOW_ETH_ALEN], device_entry
 esp_err_t registry_find_by_suffix(const char *hex, device_entry_t *out);
 esp_err_t registry_next(int *registry_cursor, device_entry_t *out);
 esp_err_t registry_log(void);
-esp_err_t registry_get_ep_by_id(const uint8_t mac[ESP_NOW_ETH_ALEN], uint8_t ep_id, endpoint_desc_t *out);
+esp_err_t registry_mac_get_ep_by_id(const uint8_t mac[ESP_NOW_ETH_ALEN], uint8_t ep_id, endpoint_desc_t *out);
+esp_err_t registry_suffix_get_ep_by_name(const char *hex, const char *ep_name, uint8_t *out_mac, endpoint_desc_t *out);
 
 #endif

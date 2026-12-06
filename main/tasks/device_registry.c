@@ -60,10 +60,23 @@ static int find_suffix_index(const char hex[2 * ESP_NOW_ETH_ALEN + 1]){
     return index;
 }
 
-static int find_ep_index(int device_index, uint8_t ep_id){
+static int find_ep_index_by_id(int device_index, uint8_t ep_id){
+    /* Caller must hold registry_mutex */
 
     for(int i = 0; i < device_registry[device_index].ep_count; i++){
         if(device_registry[device_index].eps[i].ep_id == ep_id){
+            return i;
+        }
+    }
+    
+    return -1;
+}
+
+static int find_ep_index_by_name(int device_index, const char *ep_name){
+    /* Caller must hold registry_mutex */
+
+    for(int i = 0; i < device_registry[device_index].ep_count; i++){
+        if(strcasecmp(device_registry[device_index].eps[i].name, ep_name) == 0){
             return i;
         }
     }
@@ -171,8 +184,6 @@ esp_err_t registry_find_by_suffix(const char *hex, device_entry_t *out)
         ESP_RETURN_ON_FALSE(isxdigit((unsigned char)hex[k]), ESP_ERR_INVALID_ARG,
                             TAG, "%s: not hex: %s", __func__, hex);
     }
-    
-    int matches = 0;
 
     xSemaphoreTake(registry_mutex, portMAX_DELAY);
 
@@ -243,7 +254,7 @@ esp_err_t registry_log(void){
     return ret;
 }
 
-esp_err_t registry_get_ep_by_id(const uint8_t mac[ESP_NOW_ETH_ALEN], uint8_t ep_id, endpoint_desc_t *out){
+esp_err_t registry_mac_get_ep_by_id(const uint8_t mac[ESP_NOW_ETH_ALEN], uint8_t ep_id, endpoint_desc_t *out){
     ESP_RETURN_ON_FALSE(registry_mutex, ESP_ERR_INVALID_STATE, TAG, "%s: device registry not initialized", __func__);
     ESP_RETURN_ON_FALSE(mac && out, ESP_ERR_INVALID_ARG, TAG, "%s: null argument", __func__);
 
@@ -254,7 +265,7 @@ esp_err_t registry_get_ep_by_id(const uint8_t mac[ESP_NOW_ETH_ALEN], uint8_t ep_
     int device_index = find_mac_index(mac);
 
     if(device_index >= 0){
-        int ep_index = find_ep_index(device_index, ep_id);
+        int ep_index = find_ep_index_by_id(device_index, ep_id);
 
         if(ep_index >= 0){
             *out = device_registry[device_index].eps[ep_index];
@@ -264,6 +275,35 @@ esp_err_t registry_get_ep_by_id(const uint8_t mac[ESP_NOW_ETH_ALEN], uint8_t ep_
     }
 
     xSemaphoreGive(registry_mutex);
+
+    return ret;
+}
+
+esp_err_t registry_suffix_get_ep_by_name(const char *hex, const char *ep_name, uint8_t *out_mac, endpoint_desc_t *out){
+    ESP_RETURN_ON_FALSE(registry_mutex, ESP_ERR_INVALID_STATE, TAG, "%s: device registry not initialized", __func__);
+    ESP_RETURN_ON_FALSE(hex && ep_name && out_mac && out, ESP_ERR_INVALID_ARG, TAG, "%s: null argument", __func__);
+
+    esp_err_t ret = ESP_ERR_NOT_FOUND;
+
+    xSemaphoreTake(registry_mutex, portMAX_DELAY);
+
+    int device_index = find_suffix_index(hex);
+    int ep_index = -1;
+
+    if(device_index >= 0){
+        ep_index = find_ep_index_by_name(device_index, ep_name);
+
+        if(ep_index >= 0){
+            *out = device_registry[device_index].eps[ep_index];
+            memcpy(out_mac, device_registry[device_index].mac, ESP_NOW_ETH_ALEN); 
+            ret = ESP_OK;
+        }
+    }
+    xSemaphoreGive(registry_mutex);
+
+    if (device_index == -1) return ESP_ERR_NOT_FOUND;
+    if (device_index == -2) return ESP_ERR_INVALID_RESPONSE; // ambiguous: more digits needed
+    if (device_index == -3) return ESP_ERR_INVALID_MAC;
 
     return ret;
 }

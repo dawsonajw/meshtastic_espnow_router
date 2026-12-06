@@ -20,7 +20,6 @@
 #include "esp_random.h"
 #include "esp_event.h"
 #include "esp_netif.h"
-#include "tasks/action.h"
 #include "tasks/blink_led.h"
 #include "tasks/display.h"
 #include "tasks/espnow_router.h"
@@ -32,12 +31,13 @@
 #include "espnow_config.h"
 #include "espnow_router_config.h"
 
+static const char *TAG = "main";
+
 // Meshtastic messages received by connected esp32 device are routed to other esp32 devices, processed for action, and displayed
 QueueHandle_t mesh_send_queue; // Queue of meshtastic messages to send 
 QueueHandle_t espnow_recv_queue; // Processed, sent to display_queue (eventually to mesh_send_queue)
 QueueHandle_t espnow_send_queue; // Messages to send to other devices
 QueueHandle_t display_queue;
-QueueHandle_t action_queue;
 
 // ESP32 Logo for display at start up
 static const uint8_t ssd1306_esp_logo_img[4][32] = {
@@ -80,7 +80,7 @@ void app_main(void)
         ret = nvs_flash_init();
     }
     ESP_ERROR_CHECK(ret);
-    
+
     // Create blinking onboard led rtos task
     xTaskCreate(&blink_led_task, "onboard_blink", 2048, NULL, 5, NULL);
 
@@ -111,12 +111,26 @@ void app_main(void)
 
     // Initial display and action queue
     mesh_send_queue = xQueueCreate(QUEUE_SIZE, BUF_SIZE);
-    action_queue = xQueueCreate(QUEUE_SIZE, BUF_SIZE);
     display_queue = xQueueCreate(QUEUE_SIZE, BUF_SIZE);
 
-    wifi_init();
     board_init();
-    
+
+    uint8_t  mac[ESP_NOW_ETH_ALEN];
+    ESP_ERROR_CHECK(esp_read_mac(mac, ESP_MAC_WIFI_STA));
+
+    /* If configuration error, display error and loop forever */
+    if(IS_ROUTER && memcmp(mac, ROUTER_MAC, ESP_NOW_ETH_ALEN) != 0){
+        while(1){
+            ESP_LOGE(TAG, "Configuring non-router device as router.");
+            vTaskDelay(pdMS_TO_TICKS(1000));
+        }
+    } else if (!IS_ROUTER && memcmp(mac, ROUTER_MAC, ESP_NOW_ETH_ALEN) == 0){
+        while(1){
+            ESP_LOGE(TAG, "Configuring router as device.");
+            vTaskDelay(pdMS_TO_TICKS(1000));
+        }
+    }
+
     // Create tasks
     if (IS_ROUTER){
         ESP_ERROR_CHECK(registry_init());
@@ -126,9 +140,8 @@ void app_main(void)
         announce_msg_t *ann = (announce_msg_t *)ann_buf;
         size_t out_size = 0;
         ESP_ERROR_CHECK(board_announce(ann, sizeof(ann_buf), &out_size));
-
-        uint8_t  mac[ESP_NOW_ETH_ALEN];
-        ESP_ERROR_CHECK(esp_read_mac(mac, ESP_MAC_WIFI_STA));
+        //uint8_t  mac[ESP_NOW_ETH_ALEN];
+        // ESP_ERROR_CHECK(esp_read_mac(mac, ESP_MAC_WIFI_STA));
         ESP_ERROR_CHECK(registry_update(mac, ann, 0));
 
         registry_log();
@@ -136,7 +149,24 @@ void app_main(void)
         xTaskCreate(&mesh_recv_task, "mesh_recv", 4096, NULL, 1, NULL);
         xTaskCreate(&mesh_send_task, "mesh_send", 4096, NULL, 1, NULL);
     }
+    wifi_init();
     espnow_init();
-    xTaskCreate(&action_task, "actions", 4096, NULL, 1, NULL);
+
     xTaskCreate(&display_task, "display", 4096, &i2c_ssd1306, 5, NULL);
+    
+    /* Have ROUTER and DEVICE identify themselves in desplay */
+    char mesh_txt[MESH_MSG_SIZE];
+    memset(mesh_txt, 0, sizeof(mesh_txt));
+    int ip = -1;
+    if(IS_ROUTER){
+        ip = snprintf(mesh_txt, sizeof(mesh_txt), "IS ROUTER " MACSTR, MAC2STR(mac));
+    } else {
+        ip = snprintf(mesh_txt, sizeof(mesh_txt), "IS DEVICE " MACSTR, MAC2STR(mac));
+    }
+
+    if(ip > 0){
+        if (xQueueSend(display_queue, &mesh_txt, 100 / portTICK_PERIOD_MS) != pdTRUE) {
+            ESP_LOGW(TAG, "Send initial identifier to display failed", __func__);
+        }
+    }
 }

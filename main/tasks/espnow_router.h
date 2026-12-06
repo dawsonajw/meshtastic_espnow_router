@@ -9,6 +9,7 @@
 #include "espnow_config.h"
 #include "protocol.h"
 
+esp_err_t espnow_queue_send_cmd(const uint8_t mac[ESP_NOW_ETH_ALEN], const cmd_msg_t *cmd_msg);
 void wifi_init(void);
 void espnow_send_cb(const esp_now_send_info_t *tx_info, esp_now_send_status_t status);
 int espnow_data_parse(uint8_t *data, uint16_t data_len, 

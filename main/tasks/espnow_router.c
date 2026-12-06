@@ -22,7 +22,6 @@ extern QueueHandle_t mesh_send_queue;
 extern QueueHandle_t espnow_send_queue;
 extern QueueHandle_t espnow_recv_queue;
 extern QueueHandle_t display_queue;
-extern QueueHandle_t action_queue;
 
 static const char *TAG = "espnow_router";
 
@@ -60,6 +59,22 @@ static esp_err_t build_discover_msg(send_packet_t *send_packet)
     *send_packet->msg = MSG_DISCOVER;
     memcpy(send_packet->dest_mac, BROADCAST_MAC, ESP_NOW_ETH_ALEN);
     send_packet->len = sizeof(discover_msg_t);
+
+    return ESP_OK;
+}
+
+esp_err_t espnow_queue_send_cmd(const uint8_t mac[ESP_NOW_ETH_ALEN], const cmd_msg_t *cmd_msg){
+    ESP_RETURN_ON_FALSE(mac && cmd_msg, ESP_ERR_INVALID_ARG, TAG, "%s: null argument", __func__);
+
+    send_packet_t send_packet;
+    memset(&send_packet, 0, sizeof(send_packet));
+    *(cmd_msg_t *)send_packet.msg = *cmd_msg;
+    memcpy(send_packet.dest_mac, mac, ESP_NOW_ETH_ALEN);
+    send_packet.len = sizeof(*cmd_msg);
+    if (xQueueSend(espnow_send_queue, &send_packet, 100 / portTICK_PERIOD_MS) != pdTRUE) {
+        ESP_LOGW(TAG, "%s: Send to espnow send queue fail", __func__);
+        return ESP_ERR_TIMEOUT;
+    }
 
     return ESP_OK;
 }
@@ -251,24 +266,13 @@ void espnow_recv_task_router(void *pvParameter)
                             }
 
                             /* Temporary test command*/
-                            
-                            send_packet_t send_packet;
-                            memset(&send_packet, 0, sizeof(send_packet));
-                            cmd_msg_t cmd_msg;
+                            /* cmd_msg_t cmd_msg;
                             memset(&cmd_msg, 0, sizeof(cmd_msg));
                             cmd_msg.msg_type = MSG_CMD;
                             cmd_msg.cmd = CMD_SET;
                             cmd_msg.ep_id = 0;
                             cmd_msg.has_arg = 0;
-                            cmd_msg.value = 0;
-                            *(cmd_msg_t *)send_packet.msg = cmd_msg;
-                            memcpy(send_packet.dest_mac, recv_packet.recv_mac, ESP_NOW_ETH_ALEN);
-                            send_packet.len = sizeof(cmd_msg);
-                            if (xQueueSend(espnow_send_queue, &send_packet, 100 / portTICK_PERIOD_MS) != pdTRUE) {
-                                ESP_LOGW(TAG, "%s: Send to espnow send queue fail", __func__);
-                                break;
-                            }
-                            
+                            cmd_msg.value = 0; */
                             break;
                         }
                         case MSG_CMD:
@@ -289,7 +293,7 @@ void espnow_recv_task_router(void *pvParameter)
                             endpoint_desc_t ep_desc;
                             memset(&ep_desc, 0, sizeof(ep_desc));
 
-                            if(registry_get_ep_by_id(recv_packet.recv_mac, report_msg->ep_id, &ep_desc) != ESP_OK){
+                            if(registry_mac_get_ep_by_id(recv_packet.recv_mac, report_msg->ep_id, &ep_desc) != ESP_OK){
                                 ESP_LOGW(TAG, "%s: unable to find device endpoint", __func__);
                             }
 

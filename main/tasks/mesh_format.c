@@ -66,17 +66,23 @@ static esp_err_t format_value_str(const int32_t value, const int8_t scale, unit_
 }
 
 esp_err_t mesh_format_espnow_cmd(const char *txt_msg, parsed_cmd_t *cmd){
-    /* txt_msg command is assumed to be on the form: dest_mac_alias(4-12 digits).ep_name(1-10 characters)space[get/set]space[optional sign value(1-10 digits +)]*/
+    /* txt_msg command is assumed to be on the form: 
+    * <Short_Name>: !dest_mac_alias(4-12 digits).ep_name(1-10 characters)space[get/set]space[optional sign value(1-10 digits +)]
+    */
 
     ESP_RETURN_ON_FALSE(txt_msg && cmd, ESP_ERR_INVALID_ARG, TAG, "%s: null argument", __func__);
 
     char cmd_type_str[4];
+    int num_char1 = -1;
     int num_char3 = -1;
     int num_char4 = -1;
     int32_t value = 0;
-    int ret = sscanf(txt_msg, "%12[0-9a-fA-F].%9s %3s%n %"SCNd32"%n", cmd->dest_mac_alias, cmd->name, cmd_type_str, &num_char3, &value, &num_char4);
-
-    ESP_RETURN_ON_FALSE((ret == 3 && txt_msg[num_char3] == '\0')|| (ret == 4 && txt_msg[num_char4] == '\0'), ESP_ERR_INVALID_ARG, TAG, "%s: invalid number of arguments", __func__);
+    int ret = sscanf(txt_msg, " %*4[^:]: %n!%12[0-9a-fA-F].%9s %3s %n %"SCNd32" %n", &num_char1, cmd->dest_mac_alias, cmd->name, cmd_type_str, &num_char3, &value, &num_char4);
+    
+    if(!(num_char1 > 0 && txt_msg[num_char1] == '!')){
+        return ESP_ERR_NOT_FOUND;
+    }
+    ESP_RETURN_ON_FALSE((ret == 3 && num_char3 > 0 && txt_msg[num_char3] == '\0')|| (ret == 4 && num_char4 > 0 && txt_msg[num_char4] == '\0'), ESP_ERR_INVALID_ARG, TAG, "%s: invalid number of arguments", __func__);
     ESP_RETURN_ON_FALSE(strlen(cmd->dest_mac_alias) >= 4, ESP_ERR_INVALID_ARG, TAG, "%s: invalid mac alias", __func__);
     ESP_RETURN_ON_FALSE(strcmp(cmd_type_str, "get") == 0 || strcmp(cmd_type_str, "set") == 0, ESP_ERR_INVALID_ARG, TAG, "%s: invalid command type", __func__);
     
