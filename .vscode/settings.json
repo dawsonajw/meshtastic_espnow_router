@@ -34,5 +34,5 @@
     "--compile-commands-dir=c:\\Users\\dawso\\ESP32Projects\\meshatastic_espnow_router\\build"
   ],
   "idf.flashType": "UART",
-  "idf.monitorPort": "COM5"
+  "idf.monitorPort": "COM6"
 }

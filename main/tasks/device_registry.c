@@ -108,13 +108,17 @@ esp_err_t registry_update(const uint8_t mac[ESP_NOW_ETH_ALEN], const announce_ms
     ESP_RETURN_ON_FALSE(ep_count <= ANNOUNCE_MAX_EPS, ESP_ERR_INVALID_SIZE, TAG,
                         "%s: ep_count must be between 0 and %d", __func__, ANNOUNCE_MAX_EPS);
 
+    for(int i = 0; i < ep_count; i++){
+        ESP_RETURN_ON_FALSE(ann_msg->eps[i].unit < UNIT_COUNT, ESP_ERR_INVALID_ARG, TAG, "%s: invalid unit type", __func__);
+    }
+
     esp_err_t ret = ESP_ERR_NO_MEM;
     xSemaphoreTake(registry_mutex, portMAX_DELAY);
 
     // 1. Existing entry for this MAC? Otherwise 2. first free slot.
     device_entry_t *slot = NULL;
     int index = find_mac_index(mac);
-    if(index > 0){
+    if(index >= 0){
         slot = &device_registry[index];
         ret = ESP_OK;
     }

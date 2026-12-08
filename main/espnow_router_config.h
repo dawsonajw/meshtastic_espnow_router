@@ -15,7 +15,11 @@
 #define BUF_SIZE           (256 * 2)        // Buffer size
 #define MESH_MSG_SIZE       200
 
-#define QUEUE_SIZE 5 // Size of mesh_send_queue, espnow_recv_queue, espnow_send_queue, display_queue
+#define QUEUE_SIZE 5 // Size of espnow_recv_queue, espnow_send_queue, display_queue
+#define LIST_EPS_PER_MSG 4
+/* size mesh_send_queue to handle worst case of sending list of REGISTRY_MAX_DEVICES each with ANNOUNCE_MAX_EPS
+   while also leaving room (16) for reports.  */
+#define MESH_QUEUE_SIZE (((ANNOUNCE_MAX_EPS + LIST_EPS_PER_MSG - 1) / LIST_EPS_PER_MSG) * REGISTRY_MAX_DEVICES + 16) 
 
 // Configure Router vs Device
 #define BASIC_LED_BOARD 1

@@ -33,7 +33,7 @@
 
 static const char *TAG = "main";
 
-// Meshtastic messages received by connected esp32 device are routed to other esp32 devices, processed for action, and displayed
+// Meshtastic messages received by connected esp32 device are routed to other esp32 devices, and displayed
 QueueHandle_t mesh_send_queue; // Queue of meshtastic messages to send 
 QueueHandle_t espnow_recv_queue; // Processed, sent to display_queue (eventually to mesh_send_queue)
 QueueHandle_t espnow_send_queue; // Messages to send to other devices
@@ -109,8 +109,7 @@ void app_main(void)
 
     vTaskDelay(3000 / portTICK_PERIOD_MS);
 
-    // Initial display and action queue
-    mesh_send_queue = xQueueCreate(QUEUE_SIZE, BUF_SIZE);
+    // Initial display
     display_queue = xQueueCreate(QUEUE_SIZE, BUF_SIZE);
 
     board_init();
@@ -133,6 +132,7 @@ void app_main(void)
 
     // Create tasks
     if (IS_ROUTER){
+        mesh_send_queue = xQueueCreate(MESH_QUEUE_SIZE, MESH_MSG_SIZE);
         ESP_ERROR_CHECK(registry_init());
         registry_log();
         // Register router device with router
@@ -154,19 +154,19 @@ void app_main(void)
 
     xTaskCreate(&display_task, "display", 4096, &i2c_ssd1306, 5, NULL);
     
-    /* Have ROUTER and DEVICE identify themselves in desplay */
-    char mesh_txt[MESH_MSG_SIZE];
-    memset(mesh_txt, 0, sizeof(mesh_txt));
+    /* Have ROUTER and DEVICE identify themselves in display */
+    char display_txt[BUF_SIZE];
+    memset(display_txt, 0, sizeof(display_txt));
     int ip = -1;
     if(IS_ROUTER){
-        ip = snprintf(mesh_txt, sizeof(mesh_txt), "IS ROUTER " MACSTR, MAC2STR(mac));
+        ip = snprintf(display_txt, sizeof(display_txt), "IS ROUTER " MACSTR, MAC2STR(mac));
     } else {
-        ip = snprintf(mesh_txt, sizeof(mesh_txt), "IS DEVICE " MACSTR, MAC2STR(mac));
+        ip = snprintf(display_txt, sizeof(display_txt), "IS DEVICE " MACSTR, MAC2STR(mac));
     }
 
     if(ip > 0){
-        if (xQueueSend(display_queue, &mesh_txt, 100 / portTICK_PERIOD_MS) != pdTRUE) {
-            ESP_LOGW(TAG, "Send initial identifier to display failed", __func__);
+        if (xQueueSend(display_queue, &display_txt, 100 / portTICK_PERIOD_MS) != pdTRUE) {
+            ESP_LOGW(TAG, "s: Send initial identifier to display failed", __func__);
         }
     }
 }
