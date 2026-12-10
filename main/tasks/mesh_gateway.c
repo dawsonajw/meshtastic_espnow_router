@@ -159,7 +159,8 @@ void mesh_recv_task(void *pvParameters)
                                     sn_pos = mesh_txt;
                                     rem = sizeof(mesh_txt);
 
-                                    sn_pos += snprintf(mesh_txt, rem, MACSTR " ", MAC2STR(device_entry.mac));
+                                    sn_pos += snprintf(mesh_txt, rem, "%02x%02x%02x%02x%02x%02x",
+                                        device_entry.mac[0], device_entry.mac[1], device_entry.mac[2], device_entry.mac[3], device_entry.mac[4], device_entry.mac[5]);
                                     rem = sizeof(mesh_txt) - (sn_pos - mesh_txt);
                                     for(int i = 0; i < device_entry.ep_count; i++){
                                         char ep_txt[MESH_MSG_SIZE];
@@ -224,6 +225,6 @@ void mesh_send_task(void *pvParameters){
             ESP_LOGI("mesh_send_task", "msg: %s", (char *)data);
             uart_write_bytes(UART_PORT_NUM, (const char*) data, strlen((char *)data));
         }
-        vTaskDelay(1000/portTICK_PERIOD_MS);
+        vTaskDelay(MESH_SEND_DELAY/portTICK_PERIOD_MS);
     }
 }
