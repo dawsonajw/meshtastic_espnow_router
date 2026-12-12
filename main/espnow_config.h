@@ -10,18 +10,17 @@
 #ifndef ESPNOW_CONFIG_H
 #define ESPNOW_CONFIG_H
 
-#define ESPNOW_WIFI_MODE WIFI_MODE_STA
-#define ESPNOW_WIFI_IF   WIFI_IF_STA
-#define ESPNOW_CHANNEL   1
-#define ESPNOW_SEND_DELAY 1000  // ms between sends
-#define CONFIG_ESPNOW_ENABLE_LONG_RANGE 1
+#if CONFIG_ESPNOW_WIFI_MODE_STATION
+    #define ESPNOW_WIFI_MODE WIFI_MODE_STA
+    #define ESPNOW_WIFI_IF   WIFI_IF_STA
+#else
+    #define ESPNOW_WIFI_MODE WIFI_MODE_AP
+    #define ESPNOW_WIFI_IF   WIFI_IF_AP
+#endif
 
 // Data type definitions
 #define ESPNOW_DATA_BROADCAST 0
 #define ESPNOW_DATA_UNICAST   1
-
-#define CONFIG_ESPNOW_PMK "pmk4779874676932"
-#define CONFIG_ESPNOW_LMK "lmk8686458277271"
 
 /* ESPNOW packet structure with CRC and sequence number */
 typedef struct {

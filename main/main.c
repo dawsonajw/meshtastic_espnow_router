@@ -166,7 +166,7 @@ void app_main(void)
 
     if(ip > 0){
         if (xQueueSend(display_queue, &display_txt, 100 / portTICK_PERIOD_MS) != pdTRUE) {
-            ESP_LOGW(TAG, "s: Send initial identifier to display failed", __func__);
+            ESP_LOGW(TAG, "%s: Send initial identifier to display failed", __func__);
         }
     }
 }

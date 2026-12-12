@@ -89,7 +89,7 @@ void wifi_init(void)
     ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
     ESP_ERROR_CHECK(esp_wifi_set_mode(ESPNOW_WIFI_MODE));
     ESP_ERROR_CHECK(esp_wifi_start());
-    ESP_ERROR_CHECK(esp_wifi_set_channel(ESPNOW_CHANNEL, WIFI_SECOND_CHAN_NONE));
+    ESP_ERROR_CHECK(esp_wifi_set_channel(CONFIG_ESPNOW_CHANNEL, WIFI_SECOND_CHAN_NONE));
 
 #if CONFIG_ESPNOW_ENABLE_LONG_RANGE
     ESP_ERROR_CHECK(esp_wifi_set_protocol(ESPNOW_WIFI_IF, 
@@ -253,7 +253,7 @@ void espnow_recv_task_router(void *pvParameter)
                             if (esp_now_is_peer_exist(recv_packet.recv_mac) == false) {
                                 esp_now_peer_info_t peer;
                                 memset(&peer, 0, sizeof(esp_now_peer_info_t));
-                                peer.channel = ESPNOW_CHANNEL;
+                                peer.channel = CONFIG_ESPNOW_CHANNEL;
                                 peer.ifidx = ESPNOW_WIFI_IF;
                                 peer.encrypt = true;
                                 memcpy(peer.lmk, CONFIG_ESPNOW_LMK, ESP_NOW_KEY_LEN);
@@ -548,7 +548,7 @@ esp_err_t espnow_init(void)
     /* Add broadcast peer information to peer list. */
     esp_now_peer_info_t peer;
     memset(&peer, 0, sizeof(esp_now_peer_info_t));
-    peer.channel = ESPNOW_CHANNEL;
+    peer.channel = CONFIG_ESPNOW_CHANNEL;
     peer.ifidx = ESPNOW_WIFI_IF;
     peer.encrypt = false;
     memcpy(peer.peer_addr, BROADCAST_MAC, ESP_NOW_ETH_ALEN);
@@ -576,7 +576,7 @@ esp_err_t espnow_init(void)
     send_param->state = 0;
     send_param->magic = esp_random();
     send_param->count = 0;
-    send_param->delay = ESPNOW_SEND_DELAY;
+    send_param->delay = CONFIG_ESPNOW_SEND_DELAY;
     send_param->len = sizeof(espnow_data_t);  // Start with header only
     send_param->buffer = malloc(ESP_NOW_MAX_DATA_LEN);  // Max ESP-NOW packet size
     if (send_param->buffer == NULL) {

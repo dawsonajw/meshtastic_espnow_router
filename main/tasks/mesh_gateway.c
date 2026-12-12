@@ -66,7 +66,6 @@ void mesh_recv_task(void *pvParameters)
                                 /* Format text into parsed command and handle errors */
                                 uint8_t dest_mac[ESP_NOW_ETH_ALEN];
                                 endpoint_desc_t ep_desc;
-                                registry_log();
                                 ret = registry_suffix_get_ep_by_name(parsed_cmd.dest_mac_alias, parsed_cmd.name, dest_mac, &ep_desc);
 
                                 switch(ret){
@@ -159,7 +158,7 @@ void mesh_recv_task(void *pvParameters)
                                     sn_pos = mesh_txt;
                                     rem = sizeof(mesh_txt);
 
-                                    sn_pos += snprintf(mesh_txt, rem, "%02x%02x%02x%02x%02x%02x",
+                                    sn_pos += snprintf(mesh_txt, rem, "%02x%02x%02x%02x%02x%02x ",
                                         device_entry.mac[0], device_entry.mac[1], device_entry.mac[2], device_entry.mac[3], device_entry.mac[4], device_entry.mac[5]);
                                     rem = sizeof(mesh_txt) - (sn_pos - mesh_txt);
                                     for(int i = 0; i < device_entry.ep_count; i++){
@@ -176,7 +175,8 @@ void mesh_recv_task(void *pvParameters)
                                                 memset(mesh_txt, '\0', sizeof(mesh_txt));
                                                 sn_pos = mesh_txt;
                                                 rem = sizeof(mesh_txt);
-                                                sn_pos += snprintf(mesh_txt, rem, MACSTR " ", MAC2STR(device_entry.mac));
+                                                sn_pos += snprintf(mesh_txt, rem, "%02x%02x%02x%02x%02x%02x ",
+                                                                    device_entry.mac[0], device_entry.mac[1], device_entry.mac[2], device_entry.mac[3], device_entry.mac[4], device_entry.mac[5]);
                                                 rem = sizeof(mesh_txt) - (sn_pos - mesh_txt);
                                                 sn_pos += snprintf(sn_pos, rem, "%s ", ep_txt);
                                                 rem = sizeof(mesh_txt) - (sn_pos - mesh_txt);

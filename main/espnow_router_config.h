@@ -20,7 +20,7 @@
 /* size mesh_send_queue to handle worst case of sending list of REGISTRY_MAX_DEVICES each with ANNOUNCE_MAX_EPS
    while also leaving room (16) for reports.  */
 #define MESH_QUEUE_SIZE (((ANNOUNCE_MAX_EPS + LIST_EPS_PER_MSG - 1) / LIST_EPS_PER_MSG) * REGISTRY_MAX_DEVICES + 16) 
-#define MESH_SEND_DELAY 2000  // ms between sends
+#define MESH_SEND_DELAY 2000  // ms between sends; if this number is too low Meshtastic messages will be combined before being sent
 
 // Configure Router vs Device
 #define BASIC_LED_BOARD 1
@@ -29,5 +29,8 @@
 //#define ROUTER_MAC {0x28, 0x05, 0xa5, 0x09, 0x74, 0x08}; 
 #define ROUTER_MAC "\x28\x05\xa5\x09\x74\x08" // D1 MAC
 #define BROADCAST_MAC "\xFF\xFF\xFF\xFF\xFF\xFF"
+
+_Static_assert(sizeof(CONFIG_ESPNOW_PMK) == ESP_NOW_KEY_LEN + 1, "ESPNOW PMK must be exactly 16 characters (set in menuconfig)");
+_Static_assert(sizeof(CONFIG_ESPNOW_LMK) == ESP_NOW_KEY_LEN + 1, "ESPNOW LMK must be exactly 16 characters (set in menuconfig)");
 
 #endif
